@@ -17,7 +17,11 @@ env:
     folder, name = sys.argv[1], sys.argv[2]
     fd = os.open(folder, os.O_TMPFILE | os.O_WRONLY, 0o600)
     os.write(fd, b"{}\n")
-    os.link(f"/proc/self/fd/{fd}", os.path.join(folder, name))
+    try:
+        os.link(f"/proc/self/fd/{fd}", os.path.join(folder, name))
+    except OSError as error:
+        print("link failed:", error)
+        sys.exit(1)
     print("linked", name)
 
 jobs:
