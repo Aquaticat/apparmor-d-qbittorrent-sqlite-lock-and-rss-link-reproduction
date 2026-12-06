@@ -1,0 +1,15 @@
+--- a/apparmor.d/profiles-m-r/qbittorrent
++++ b/apparmor.d/profiles-m-r/qbittorrent
+@@ -56,10 +56,10 @@
+   owner @{user_cache_dirs}/qBittorrent/{,**} rw,
+ 
+   owner @{user_config_dirs}/qBittorrent/ rw,
+-  owner @{user_config_dirs}/qBittorrent/** rwlk -> @{user_config_dirs}/qBittorrent/#@{int},
++  owner @{user_config_dirs}/qBittorrent/** rwlk -> @{user_config_dirs}/qBittorrent/{,**/}#@{int},
+ 
+   owner @{user_share_dirs}/{,data/}qBittorrent/ rw,
+-  owner @{user_share_dirs}/{,data/}qBittorrent/** rwl -> @{user_share_dirs}/{,data/}qBittorrent/**/#@{int},
++  owner @{user_share_dirs}/{,data/}qBittorrent/** rwlk -> @{user_share_dirs}/{,data/}qBittorrent/**/#@{int},
+   owner @{user_share_dirs}/data/ rw,
+ 
+   owner @{user_torrents_dirs}/ r,

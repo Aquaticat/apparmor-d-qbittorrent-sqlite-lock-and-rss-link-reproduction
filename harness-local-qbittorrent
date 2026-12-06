@@ -1,0 +1,4 @@
+# Harness only, identical in both jobs: lets the probe programs run under the profile.
+/usr/bin/sqlite3 mr,
+include <abstractions/python>
+@{python_path} mr,

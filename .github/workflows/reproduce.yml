@@ -1,0 +1,109 @@
+name: reproduce
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APPARMOR_D_COMMIT: b1512d3f62af608e67144fc225c7e1eaa6597bc8
+  JUST_VERSION: 1.40.0
+  JUST_SHA256: 181b91d0ceebe8a57723fb648ed2ce1a44d849438ce2e658339df4f8db5f1263
+  # Qt's atomic save in miniature: an unnamed O_TMPFILE file in the target's folder, then linked to the final name.
+  LINK_PROBE: |
+    import os, sys
+    folder, name = sys.argv[1], sys.argv[2]
+    fd = os.open(folder, os.O_TMPFILE | os.O_WRONLY, 0o600)
+    os.write(fd, b"{}\n")
+    os.link(f"/proc/self/fd/{fd}", os.path.join(folder, name))
+    print("linked", name)
+
+jobs:
+  stock-profile:
+    name: stock qbittorrent (a red run means the bug reproduced)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install just, pinned and checksum-verified
+        run: |
+          curl --fail --location --output just.tar.gz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JUST_SHA256}  just.tar.gz" | sha256sum --check
+          tar --extract --gzip --file just.tar.gz just
+          sudo install --mode=0755 just /usr/local/bin/just
+      - name: Fetch apparmor.d at the pinned commit
+        run: |
+          git clone --quiet https://github.com/roddhjav/apparmor.d.git apparmor.d
+          git -C apparmor.d checkout --quiet "${APPARMOR_D_COMMIT}"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apparmor.d/go.mod
+      - name: Build the profiles and install qbittorrent alone, in enforce mode, with the probe harness lines
+        working-directory: apparmor.d
+        run: |
+          just build
+          ./.build/prebuild --buildir .build
+          sudo just local qbittorrent
+          sudo install -D --mode=0644 ../harness-local-qbittorrent /etc/apparmor.d/local/qbittorrent
+          sudo sed --in-place --regexp-extended 's/ flags=\(complain\)//; s/,complain\)/)/; s/\(complain,/(/' /etc/apparmor.d/qbittorrent
+          grep --line-number --regexp='profile ' --regexp='qBittorrent/\*\* ' /etc/apparmor.d/qbittorrent
+          sudo apparmor_parser --replace /etc/apparmor.d/qbittorrent
+          sudo aa-status --json | python3 -c 'import json, sys; p = json.load(sys.stdin)["profiles"]; print({k: v for k, v in p.items() if k.startswith("qbittorrent")}); assert p.get("qbittorrent") == "enforce"'
+      - name: Install sqlite3 and make the folders qBittorrent uses
+        run: |
+          sudo apt-get install --yes --no-install-recommends sqlite3
+          mkdir --parents "${HOME}/.local/share/qBittorrent" "${HOME}/.config/qBittorrent/rss"
+      - name: Control, outside any profile SQLite creates a WAL database
+        run: sqlite3 "${HOME}/.local/share/qBittorrent/control.db" 'PRAGMA journal_mode=WAL;' 'CREATE TABLE t(x);'
+      - name: Control, outside any profile a temporary file links into rss/
+        run: python3 -I -c "${LINK_PROBE}" "${HOME}/.config/qBittorrent/rss" control.json
+      - name: Expected behaviour, SQLite creates torrents.db in WAL mode under qbittorrent
+        run: aa-exec --profile qbittorrent -- sqlite3 "${HOME}/.local/share/qBittorrent/torrents.db" 'PRAGMA journal_mode=WAL;' 'CREATE TABLE t(x);'
+      - name: Expected behaviour, a temporary file links to rss/feeds.json under qbittorrent
+        if: ${{ success() || failure() }}
+        run: aa-exec --profile qbittorrent -- python3 -I -c "${LINK_PROBE}" "${HOME}/.config/qBittorrent/rss" feeds.json
+
+  patched-profile:
+    name: qbittorrent with the lock and link patch
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install just, pinned and checksum-verified
+        run: |
+          curl --fail --location --output just.tar.gz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JUST_SHA256}  just.tar.gz" | sha256sum --check
+          tar --extract --gzip --file just.tar.gz just
+          sudo install --mode=0755 just /usr/local/bin/just
+      - name: Fetch apparmor.d at the pinned commit and apply the patch
+        run: |
+          git clone --quiet https://github.com/roddhjav/apparmor.d.git apparmor.d
+          git -C apparmor.d checkout --quiet "${APPARMOR_D_COMMIT}"
+          git -C apparmor.d apply --verbose ../qbittorrent-sqlite-lock-and-rss-link.patch
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apparmor.d/go.mod
+      - name: Build the profiles and install qbittorrent alone, in enforce mode, with the probe harness lines
+        working-directory: apparmor.d
+        run: |
+          just build
+          ./.build/prebuild --buildir .build
+          sudo just local qbittorrent
+          sudo install -D --mode=0644 ../harness-local-qbittorrent /etc/apparmor.d/local/qbittorrent
+          sudo sed --in-place --regexp-extended 's/ flags=\(complain\)//; s/,complain\)/)/; s/\(complain,/(/' /etc/apparmor.d/qbittorrent
+          grep --line-number --regexp='profile ' --regexp='qBittorrent/\*\* ' /etc/apparmor.d/qbittorrent
+          sudo apparmor_parser --replace /etc/apparmor.d/qbittorrent
+          sudo aa-status --json | python3 -c 'import json, sys; p = json.load(sys.stdin)["profiles"]; print({k: v for k, v in p.items() if k.startswith("qbittorrent")}); assert p.get("qbittorrent") == "enforce"'
+      - name: Install sqlite3 and make the folders qBittorrent uses
+        run: |
+          sudo apt-get install --yes --no-install-recommends sqlite3
+          mkdir --parents "${HOME}/.local/share/qBittorrent" "${HOME}/.config/qBittorrent/rss"
+      - name: Control, outside any profile SQLite creates a WAL database
+        run: sqlite3 "${HOME}/.local/share/qBittorrent/control.db" 'PRAGMA journal_mode=WAL;' 'CREATE TABLE t(x);'
+      - name: Control, outside any profile a temporary file links into rss/
+        run: python3 -I -c "${LINK_PROBE}" "${HOME}/.config/qBittorrent/rss" control.json
+      - name: Expected behaviour, SQLite creates torrents.db in WAL mode under qbittorrent
+        run: aa-exec --profile qbittorrent -- sqlite3 "${HOME}/.local/share/qBittorrent/torrents.db" 'PRAGMA journal_mode=WAL;' 'CREATE TABLE t(x);'
+      - name: Expected behaviour, a temporary file links to rss/feeds.json under qbittorrent
+        if: ${{ success() || failure() }}
+        run: aa-exec --profile qbittorrent -- python3 -I -c "${LINK_PROBE}" "${HOME}/.config/qBittorrent/rss" feeds.json
